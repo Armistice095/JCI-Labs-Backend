@@ -25,7 +25,7 @@ interface ListOpts extends Partial<OrderListQuery> {
 }
 
 /** Traduit un périmètre d'événements en filtre sur les commandes. Périmètre vide = aucun résultat. */
-function scopeWhere(scope: ReturnType<typeof eventScope>, userId: string): Prisma.OrderWhereInput | 'ALL' {
+export function scopeWhere(scope: ReturnType<typeof eventScope>, userId: string): Prisma.OrderWhereInput | 'ALL' {
   if (scope.all) return 'ALL';
   return { OR: [
     ...(scope.ownCreated ? [{ event: { createdById: userId } }] : []),

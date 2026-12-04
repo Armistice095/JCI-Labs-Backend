@@ -8,6 +8,7 @@ import { computeAvailability, computeSalesStatus } from '../ticketing/sales-stat
 import { FedaPayClient, FedaPayError, toFedaPayLocalPhone } from './fedapay.client';
 import { classifyStatus } from './fedapay-status';
 import { lockOrder, pad } from './fulfillment.service';
+import { buildPaymentOptions, MomoNetwork } from './momo-fees';
 import { PaymentsService } from './payments.service';
 import { PublicOrderCreate } from './sales.schemas';
 import { SettingsService } from './settings.service';
@@ -63,7 +64,13 @@ export class OrdersService {
       if (a !== 'AVAILABLE') throw new AppException('SALES_CLOSED', `La vente « ${c.name} » n'est pas ouverte.`, 409);
     }
     const totalXof = [...perCat].reduce((s, [id, n]) => s + byId.get(id)!.priceXof * n, 0);
-    const ttl = await this.settings.reservationTtlMinutes();
+    const manual = this.env.PAYMENT_MODE === 'manual';
+    // Paiement par dépôt : sans aucun réseau utilisable pour ce montant, on refuse AVANT de réserver des places que personne ne pourrait payer.
+    if (manual && !buildPaymentOptions(this.env, totalXof).length) {
+      throw new AppException('PAYMENT_PROVIDER_ERROR', "Le paiement par dépôt Mobile Money n'est pas disponible pour ce montant. Contactez l'organisation.", 503);
+    }
+    // Manuel : délai pour envoyer la preuve (2 h par défaut). Après l'envoi de la preuve la réservation n'expire plus, jusqu'à la décision de l'équipe.
+    const ttl = manual ? await this.settings.manualProofWindowMinutes() : await this.settings.reservationTtlMinutes();
     const accessToken = newAccessToken();
 
     let created: { orderId: string; paymentId: string };
@@ -86,7 +93,7 @@ export class OrdersService {
         await tx.orderHolder.createMany({
           data: input.tickets.map((t) => ({ orderId: order.id, itemId: itemIdByCat.get(t.categoryId)!, firstName: t.firstName, lastName: t.lastName, email: t.email ?? null, phone: t.phone ?? null })),
         });
-        const payment = await tx.payment.create({ data: { orderId: order.id, provider: 'FEDAPAY', status: 'PENDING', expectedAmountXof: totalXof } });
+        const payment = await tx.payment.create({ data: { orderId: order.id, provider: manual ? 'MANUAL_MOMO' : 'FEDAPAY', status: 'PENDING', expectedAmountXof: totalXof } });
         return { orderId: order.id, paymentId: payment.id };
       });
     } catch (e) {
@@ -96,6 +103,10 @@ export class OrdersService {
         if (again) return this.replay(again, slug);
       }
       throw e;
+    }
+    if (manual) {
+      const o = await this.prisma.order.findUniqueOrThrow({ where: { id: created.orderId } });
+      return { reference: o.reference, accessToken, amountXof: o.totalXof, reservedUntil: o.expiresAt, checkoutUrl: null, paymentMode: 'MANUAL' as const, paymentOptions: buildPaymentOptions(this.env, o.totalXof) };
     }
     return this.startPayment(created.orderId, created.paymentId, accessToken, event.title);
   }
@@ -118,7 +129,7 @@ export class OrdersService {
         this.prisma.payment.update({ where: { id: paymentId }, data: { checkoutUrl: token.url } }),
         this.prisma.order.update({ where: { id: orderId }, data: { status: 'PAYMENT_IN_PROGRESS' } }),
       ]);
-      return { reference: order.reference, accessToken, amountXof: order.totalXof, reservedUntil: order.expiresAt, checkoutUrl: token.url };
+      return { reference: order.reference, accessToken, amountXof: order.totalXof, reservedUntil: order.expiresAt, checkoutUrl: token.url, paymentMode: 'FEDAPAY' as const, paymentOptions: [] };
     } catch (e) {
       this.log.error(`Démarrage du paiement impossible (${order.reference}) : ${(e as Error).message}`);
       await this.abortBeforePayment(orderId, paymentId, e instanceof FedaPayError ? `FEDAPAY_${e.status ?? 'ERROR'}` : 'ERROR');
@@ -143,7 +154,11 @@ export class OrdersService {
 
   private replay(o: Order & { event: { slug: string }; payments: Payment[] }, slug: string) {
     if (o.event.slug !== slug) throw conflict('Cette clé de requête a déjà été utilisée pour un autre événement.', 'DUPLICATE_REQUEST');
-    return { reference: o.reference, accessToken: o.accessToken!, amountXof: o.totalXof, reservedUntil: o.expiresAt, checkoutUrl: o.payments[0]?.checkoutUrl ?? null };
+    const manual = o.payments[0]?.provider === 'MANUAL_MOMO';
+    return {
+      reference: o.reference, accessToken: o.accessToken!, amountXof: o.totalXof, reservedUntil: o.expiresAt, checkoutUrl: o.payments[0]?.checkoutUrl ?? null,
+      paymentMode: manual ? ('MANUAL' as const) : ('FEDAPAY' as const), paymentOptions: manual ? buildPaymentOptions(this.env, o.totalXof) : [],
+    };
   }
 
   // ───────────── Suivi et nouvelle tentative (acheteur, sans compte) ─────────────
@@ -171,10 +186,28 @@ export class OrdersService {
       }
     }
     const urls = o.status === 'PAID' ? await this.files.urlsFor(o.tickets.map((t) => ({ id: t.id, number: t.number }))) : new Map();
+
+    // Paiement par dépôt Mobile Money : ce que la page de suivi doit afficher (où envoyer, combien, preuve déjà envoyée ?, rejet éventuel).
+    const manualPays = o.payments.filter((p) => p.provider === 'MANUAL_MOMO');
+    const isManual = manualPays.length > 0;
+    const proofPay = manualPays.find((p) => p.proofSubmittedAt && ['AWAITING_VERIFICATION', 'PAID', 'REFUND_REQUIRED'].includes(p.status));
+    const rejected = o.status === 'PENDING_PAYMENT' ? manualPays.find((p) => p.status === 'FAILED' && p.failureReason)?.failureReason ?? null : null;
+    const manualPayment = isManual ? {
+      options: ['PENDING_PAYMENT', 'AWAITING_VERIFICATION', 'EXPIRED'].includes(o.status) ? buildPaymentOptions(this.env, o.totalXof) : [],
+      proof: proofPay ? {
+        submittedAt: proofPay.proofSubmittedAt!, network: networkOf(proofPay.method), amountToSendXof: proofPay.amountToSendXof,
+        hasScreenshot: !!proofPay.proofPath, hasText: !!proofPay.proofText,
+      } : null,
+      rejectionReason: rejected,
+    } : null;
+    const message = isManual && o.status === 'PENDING_PAYMENT'
+      ? (rejected ? "Votre dépôt n'a pas pu être vérifié. Consultez le motif ci-dessous, puis renvoyez une preuve de paiement." : MANUAL_PENDING_MESSAGE)
+      : MESSAGES[o.status] ?? null;
     return {
       reference: o.reference, status: o.status, eventTitle: o.event.title, amountXof: o.totalXof,
       reservedUntil: o.reservationHeld ? o.expiresAt : null,
-      message: MESSAGES[o.status] ?? null,
+      paymentMode: isManual ? ('MANUAL' as const) : ('FEDAPAY' as const), manualPayment,
+      message,
       tickets: o.status === 'PAID' ? o.tickets.map((t) => {
         const u = urls.get(t.id);
         return { number: t.number, holderName: `${t.holderFirstName} ${t.holderLastName}`, category: t.category.name, filesReady: !!u, pdfUrl: u?.pdfUrl ?? null, imageUrl: u?.imageUrl ?? null };
@@ -185,6 +218,7 @@ export class OrdersService {
   async retryPayment(reference: string, token: string) {
     const o = await this.loadForBuyer(reference, token);
     if (o.status === 'PAID') throw invalidState('Cette commande est déjà payée.');
+    if (o.payments.some((p) => p.provider === 'MANUAL_MOMO')) throw invalidState('Pour ce mode de paiement, envoyez votre preuve de dépôt depuis la page de suivi de la commande.');
     if (!o.reservationHeld || !o.expiresAt || o.expiresAt <= new Date() || !['PENDING_PAYMENT', 'PAYMENT_IN_PROGRESS', 'FAILED'].includes(o.status)) {
       throw invalidState('Cette commande a expiré. Veuillez recommencer votre achat.');
     }
@@ -197,7 +231,7 @@ export class OrdersService {
         // Le paiement précédent est toujours ouvert chez FedaPay : on le reprend au lieu d'en créer un second (pas de double débit).
         const tk = await this.fedapay.generateToken(last.providerTransactionId);
         await this.prisma.payment.update({ where: { id: last.id }, data: { checkoutUrl: tk.url } });
-        return { reference: o.reference, accessToken: token, amountXof: o.totalXof, reservedUntil: o.expiresAt, checkoutUrl: tk.url };
+        return { reference: o.reference, accessToken: token, amountXof: o.totalXof, reservedUntil: o.expiresAt, checkoutUrl: tk.url, paymentMode: 'FEDAPAY' as const, paymentOptions: [] };
       }
       if (txn) await this.payments.apply(last.id, txn); // refusé / annulé : on le clôture avant d'en ouvrir un nouveau
     }
@@ -209,9 +243,16 @@ export class OrdersService {
   }
 }
 
+const MANUAL_PENDING_MESSAGE = 'En attente de votre dépôt. Envoyez le montant indiqué sur le numéro de votre choix, puis transmettez la preuve de paiement.';
+
+function networkOf(method: string): MomoNetwork | null {
+  return method === 'MOBILE_MONEY_MTN' ? 'MTN' : method === 'MOBILE_MONEY_MOOV' ? 'MOOV' : method === 'MOBILE_MONEY_CELTIIS' ? 'CELTIIS' : null;
+}
+
 const MESSAGES: Record<string, string> = {
   PENDING_PAYMENT: 'En attente de votre paiement.',
   PAYMENT_IN_PROGRESS: 'Paiement en cours de vérification.',
+  AWAITING_VERIFICATION: 'Preuve de paiement reçue. Notre équipe vérifie votre dépôt : vous recevrez vos billets par e-mail dès la confirmation.',
   FAILED: "Le paiement n'a pas abouti. Vous pouvez réessayer tant que votre réservation est valide.",
   EXPIRED: 'Votre réservation a expiré. Veuillez recommencer votre achat.',
   REFUND_REQUIRED: "Votre paiement a bien été reçu, mais vos places n'ont pas pu être garanties. L'organisation vous contactera pour un remboursement.",

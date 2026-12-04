@@ -49,7 +49,7 @@ const NOT_ANOMALIES = ['VALID', 'MANUAL_ADMIT'];
 
 const PAY_STATUS: Record<string, { label: string; tone: PaymentTone }> = {
   PAID: { label: 'Approuvée', tone: 'ok' }, REFUNDED: { label: 'Remboursée', tone: 'refund' }, FAILED: { label: 'Échouée', tone: 'ko' },
-  EXPIRED: { label: 'Expirée', tone: 'ko' }, PENDING: { label: 'En attente', tone: 'wait' }, REFUND_REQUIRED: { label: 'À rembourser', tone: 'wait' },
+  EXPIRED: { label: 'Expirée', tone: 'ko' }, PENDING: { label: 'En attente', tone: 'wait' }, AWAITING_VERIFICATION: { label: 'En vérification', tone: 'wait' }, REFUND_REQUIRED: { label: 'À rembourser', tone: 'wait' },
 };
 const REFUND_REASON: Record<string, string> = { LATE_PAYMENT_NO_CAPACITY: 'Paiement tardif, plus de place', AMOUNT_MISMATCH: 'Montant différent', DUPLICATE_PAYMENT: 'Paiement en double' };
 
@@ -195,6 +195,7 @@ export class ReportsService {
     const modeLabel = (p: { provider: string; method: string }) =>
       p.provider === 'PHYSICAL'
         ? (p.method === 'CASH' ? 'Espèces' : p.method === 'MOBILE_MONEY_DIRECT' ? 'Mobile Money direct' : 'Vente à l’accueil')
+        : p.provider === 'MANUAL_MOMO' ? 'Dépôt Mobile Money'
         : (p.method === 'CARD' ? 'FedaPay, carte' : p.method.startsWith('MOBILE_MONEY') ? 'FedaPay, Mobile Money' : 'FedaPay, autre moyen');
     const modes = new Map<string, number>();
     for (const p of paid) modes.set(modeLabel(p), (modes.get(modeLabel(p)) ?? 0) + (p.confirmedAmountXof ?? p.expectedAmountXof));
@@ -267,7 +268,7 @@ export class ReportsService {
       },
     });
     type P = (typeof all)[number];
-    const fedapay = all.filter((p) => p.provider === 'FEDAPAY');
+    const fedapay = all.filter((p) => p.provider === 'FEDAPAY' || p.provider === 'MANUAL_MOMO'); // paiements en ligne : agrégateur ou dépôt Mobile Money vérifié à la main
     this.tooMany(fedapay.length);
 
     const amount = (p: P) => p.confirmedAmountXof ?? p.expectedAmountXof;
@@ -280,9 +281,10 @@ export class ReportsService {
     const methodLabel = (p: P) =>
       p.provider === 'PHYSICAL'
         ? (p.method === 'CASH' ? 'Espèces' : p.method === 'MOBILE_MONEY_DIRECT' ? 'Mobile Money direct' : 'Vente à l’accueil')
+        : p.provider === 'MANUAL_MOMO' ? 'Dépôt Mobile Money'
         : (p.method === 'CARD' ? 'Carte bancaire' : p.method.startsWith('MOBILE_MONEY') ? 'Mobile Money' : 'Non précisé');
     const labels = [...new Set(all.map(methodLabel))];
-    const order = ['Carte bancaire', 'Mobile Money', 'Non précisé', 'Mobile Money direct', 'Espèces', 'Vente à l’accueil'];
+    const order = ['Carte bancaire', 'Mobile Money', 'Dépôt Mobile Money', 'Non précisé', 'Mobile Money direct', 'Espèces', 'Vente à l’accueil'];
     labels.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const methods = labels.map((label) => {
       const rows = all.filter((p) => methodLabel(p) === label);
@@ -293,7 +295,7 @@ export class ReportsService {
     const fedaMethod = (p: P) => (p.method === 'CARD' ? 'Carte' : p.method.startsWith('MOBILE_MONEY') ? 'Mobile Money' : '—');
 
     return {
-      orders: fedapay.length, approved: approved.length, approvedRefunded: refundedF.length, failed: of(fedapay, 'FAILED', 'EXPIRED').length, pending: of(fedapay, 'PENDING').length,
+      orders: fedapay.length, approved: approved.length, approvedRefunded: refundedF.length, failed: of(fedapay, 'FAILED', 'EXPIRED').length, pending: of(fedapay, 'PENDING', 'AWAITING_VERIFICATION').length,
       toRefund: toRefund.length, toRefundAmount: sum(toRefund),
       successRate: pct(approved.length, fedapay.length),
       collected: sum(approved), refunded: sum(refundedF), net: sum(of(fedapay, 'PAID')),

@@ -444,6 +444,74 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/OrderPage' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /manual-payments:
+    get:
+      tags: [Commandes]
+      summary: File de vérification des paiements par dépôt Mobile Money
+      description: |
+        Permission `payment.verify` (administrateur, président local), limitée aux événements de leur périmètre.
+        Par défaut : les paiements **à vérifier**, du plus ancien au plus récent (les plus anciens en premier). `status=ALL` regroupe tous les paiements dont la preuve a été envoyée.
+        `meta.statusCounts` alimente les pastilles des onglets. `q` : référence de commande, nom ou téléphone de l'acheteur.
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: status, in: query, schema: { type: string, enum: [AWAITING_VERIFICATION, PAID, FAILED, ALL], default: AWAITING_VERIFICATION } }
+        - { name: eventId, in: query, schema: { type: string, format: uuid } }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentPage' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /manual-payments/{paymentId}:
+    get:
+      tags: [Commandes]
+      summary: Détail d'un paiement à vérifier (preuve, montant attendu, avertissements)
+      description: |
+        Permission `payment.verify`. `screenshotUrl` est un lien signé **valable 10 minutes** (le recharger si la page reste ouverte). `smsText` est le texte collé par l'acheteur.
+        `warnings` : `SMS_AMOUNT_DIFFERS` (le montant lu dans le SMS n'est pas celui attendu), `LATE_SUBMISSION` (preuve arrivée après l'expiration : les places ne sont plus garanties),
+        `NO_PROOF`. La lecture du SMS est indicative : **seule la vérification sur le compte de l'organisation fait foi**.
+      parameters: [ { $ref: '#/components/parameters/PaymentId' } ]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /manual-payments/{paymentId}/confirm:
+    post:
+      tags: [Commandes]
+      summary: Confirmer la réception du dépôt (émet les billets)
+      description: |
+        Permission `payment.verify`. À utiliser **après avoir vérifié sur le numéro de l'organisation** que l'argent est arrivé. Émet les billets et les envoie par e-mail à l'acheteur.
+        `receivedConfirmed` doit valoir `true`. `receivedAmountXof` (facultatif) : montant réellement arrivé ; **inférieur au montant attendu = refusé** (422), supérieur accepté.
+        Idempotent : un second clic renvoie `ALREADY_PAID`. `outcome = REFUND_REQUIRED` : l'argent est reçu mais les places ne sont plus disponibles (paiement tardif) → rembourser l'acheteur.
+        409 `INVALID_STATE` : paiement déjà rejeté ou traité autrement.
+      parameters: [ { $ref: '#/components/parameters/PaymentId' } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentConfirmBody' } } } }
+      responses:
+        '200': { description: Traité, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentConfirmed' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /manual-payments/{paymentId}/reject:
+    post:
+      tags: [Commandes]
+      summary: Rejeter un paiement (dépôt introuvable ou insuffisant)
+      description: |
+        Permission `payment.verify`. `reason` est obligatoire et visible de l'acheteur sur sa page de suivi.
+        `cancelOrder = false` (défaut) : l'acheteur peut renvoyer une preuve (nouveau délai, places toujours réservées). `cancelOrder = true` : la commande est annulée et les places libérées.
+        Si la preuve est arrivée après l'expiration des places, la commande repasse à `EXPIRED` : l'acheteur doit recommencer son achat.
+      parameters: [ { $ref: '#/components/parameters/PaymentId' } ]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentRejectBody' } } } }
+      responses:
+        '200': { description: Rejeté, content: { application/json: { schema: { $ref: '#/components/schemas/ManualPaymentRejected' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
   /physical-sales:
     get:
       tags: [Commandes]
@@ -769,10 +837,17 @@ paths:
   /public/events/{slug}/orders:
     post:
       tags: [Public]
-      summary: Créer une commande et obtenir le lien de paiement
+      summary: Créer une commande (et obtenir les instructions de paiement)
       description: |
-        Réserve les places pendant **15 minutes** (`reservedUntil`) puis renvoie `checkoutUrl` : **rediriger le navigateur vers cette URL** (page de paiement FedaPay).
-        Une fois le paiement fait, FedaPay renvoie l'acheteur vers `{PUBLIC_WEB_URL}/commande/{reference}?token={accessToken}` : cette page doit exister côté public.
+        Le champ `paymentMode` indique le mode de paiement actif côté serveur.
+
+        **`MANUAL` (mode par défaut) — dépôt Mobile Money.** Réserve les places (`reservedUntil` : 2 h pour envoyer la preuve, réglable) et renvoie `paymentOptions` :
+        un élément par réseau disponible (MTN, Moov, Celtiis), avec le **numéro de l'organisation** où déposer et `amountToSendXof` = prix + frais de retrait du réseau.
+        L'acheteur dépose depuis son téléphone, puis envoie la preuve avec `POST /public/orders/{reference}/payment-proof`. Ensuite l'équipe vérifie et confirme : les billets partent par e-mail.
+        `checkoutUrl` vaut `null`. Rediriger l'acheteur vers `/commande/{reference}?token={accessToken}`.
+
+        **`FEDAPAY` — paiement en ligne.** Réserve les places pendant **15 minutes** puis renvoie `checkoutUrl` : **rediriger le navigateur vers cette URL** (page de paiement FedaPay).
+        Une fois le paiement fait, FedaPay renvoie l'acheteur vers `{PUBLIC_WEB_URL}/commande/{reference}?token={accessToken}` : cette page doit exister côté public. `paymentOptions` est vide.
 
         **Aucun billet n'existe tant que le paiement n'est pas confirmé** côté serveur. Ne jamais considérer le retour sur la page comme une preuve de paiement :
         interroger `GET /public/orders/{reference}`.
@@ -781,6 +856,7 @@ paths:
         - `captchaToken` : jeton Cloudflare Turnstile (obligatoire en production).
         - Un seul bénéficiaire par billet (`tickets` : un élément par billet, `categoryId` + prénom + nom ; e-mail et téléphone facultatifs).
         - 409 : `QUOTA_EXCEEDED`, `SALES_CLOSED`, `MAX_PER_ORDER_EXCEEDED`, `DUPLICATE_REQUEST`. 502 `PAYMENT_PROVIDER_ERROR` : le service de paiement est indisponible, aucune place n'est retenue, on peut réessayer.
+        503 `PAYMENT_PROVIDER_ERROR` (mode `MANUAL`) : aucun réseau ne peut recevoir ce montant, aucune place n'est retenue.
       security: []
       parameters:
         - { $ref: '#/components/parameters/Slug' }
@@ -794,6 +870,7 @@ paths:
         '422': { $ref: '#/components/responses/Validation' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '502': { description: Service de paiement indisponible (`PAYMENT_PROVIDER_ERROR`), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: Aucun réseau Mobile Money ne peut recevoir ce montant (`PAYMENT_PROVIDER_ERROR`), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   /public/orders/{reference}:
     get:
       tags: [Public]
@@ -801,6 +878,9 @@ paths:
       description: |
         À interroger **toutes les 3 secondes maximum** jusqu'à un statut final (`PAID`, `FAILED`, `EXPIRED`, `REFUND_REQUIRED`). À chaque appel, le serveur revérifie le paiement
         auprès du prestataire : les billets apparaissent même si une notification est en retard. `message` contient un texte prêt à afficher.
+
+        **Paiement par dépôt (`paymentMode = MANUAL`).** `manualPayment.options` donne où et combien envoyer ; `manualPayment.proof` est renseigné une fois la preuve envoyée (statut `AWAITING_VERIFICATION` :
+        afficher « Vérification en cours », interroger plus lentement, par exemple toutes les 30 s) ; `manualPayment.rejectionReason` explique un rejet (le statut revient à `PENDING_PAYMENT` : l'acheteur peut renvoyer une preuve).
         Le `token` est un secret : le retirer de la barre d'adresse après lecture (`history.replaceState`) et servir la page avec `Referrer-Policy: no-referrer`.
         Mauvais jeton et commande inconnue donnent la même réponse 404. Les billets (PDF, image) sont téléchargeables via les liens de `tickets[]` dès que `filesReady` vaut `true`.
       security: []
@@ -831,6 +911,46 @@ paths:
         '422': { $ref: '#/components/responses/Validation' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '502': { description: Service de paiement indisponible, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /public/orders/{reference}/payment-proof:
+    post:
+      tags: [Public]
+      summary: Envoyer la preuve d'un dépôt Mobile Money (capture d'écran et/ou texte du SMS)
+      description: |
+        Paiement par dépôt (`paymentMode = MANUAL`). L'acheteur a envoyé `amountToSendXof` sur le numéro de l'organisation du réseau choisi ; il transmet ici la preuve.
+        **Au moins une** des deux preuves est obligatoire : la capture d'écran du message de confirmation (fichier) ou le texte de ce message (`smsText`).
+
+        - `multipart/form-data` : champs `network`, `payerPhone`, `smsText` (facultatif) + fichier `proof` (PNG, JPEG ou WebP, **4 Mo maximum**). `application/json` : mêmes champs, sans fichier.
+        - `payerPhone` : le numéro **depuis lequel** l'argent a été envoyé (aide l'équipe à retrouver le dépôt).
+        - Le montant à envoyer est recalculé par le serveur : il ne vient jamais du navigateur.
+        - Renvoyer une preuve est possible tant que l'équipe n'a pas décidé (elle complète la précédente). Après un rejet, le statut revient à `PENDING_PAYMENT` avec un nouveau délai.
+        - Une commande expirée accepte encore une preuve pendant 7 jours (l'acheteur a payé en retard) ; les places ne sont alors plus garanties, l'équipe tente de les reprendre à la confirmation.
+        - La **réservation n'expire plus** une fois la preuve envoyée : elle dure jusqu'à la décision de l'équipe.
+        - 409 `DUPLICATE_REQUEST` : ce SMS a déjà servi pour une autre commande. 409 `INVALID_STATE` : commande déjà payée, annulée ou remboursée.
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/Reference' }
+        - { $ref: '#/components/parameters/PublicToken' }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [network, payerPhone]
+              properties:
+                network: { $ref: '#/components/schemas/MomoNetwork' }
+                payerPhone: { type: string, example: "+22997000000" }
+                smsText: { type: string, maxLength: 2000, description: "Texte du SMS de confirmation, collé tel quel" }
+                proof: { type: string, format: binary, description: "Capture d'écran du message de confirmation (PNG, JPEG, WebP ; 4 Mo max)" }
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentProofJson' }
+      responses:
+        '200': { description: "Preuve enregistrée, en attente de vérification", content: { application/json: { schema: { $ref: '#/components/schemas/PaymentProofReceived' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { description: "Image trop lourde (`VALIDATION_ERROR`)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/Validation' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /public/tickets/{qrToken}:
     get:
       tags: [Public]
@@ -859,12 +979,13 @@ paths:
     post:
       tags: [Interne]
       summary: Notifications FedaPay (appelé par FedaPay uniquement)
-      description: Signature `X-FEDAPAY-SIGNATURE` vérifiée ; répond 200 immédiatement, traitement asynchrone. **Non destiné aux interfaces.**
+      description: Signature `X-FEDAPAY-SIGNATURE` vérifiée ; répond 200 immédiatement, traitement asynchrone. Répond 404 quand le paiement manuel est actif (`PAYMENT_MODE=manual`). **Non destiné aux interfaces.**
       security: []
       requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
       responses:
         '200': { description: Reçu }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' } # route inactive quand le mode de paiement est `manual`
 
 components:
   securitySchemes:
@@ -877,6 +998,7 @@ components:
     CategoryId: { name: categoryId, in: path, required: true, schema: { type: string, format: uuid } }
     TicketId: { name: ticketId, in: path, required: true, schema: { type: string, format: uuid } }
     OrderId: { name: orderId, in: path, required: true, schema: { type: string, format: uuid } }
+    PaymentId: { name: paymentId, in: path, required: true, schema: { type: string, format: uuid } }
     UserId: { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
     Slug: { name: slug, in: path, required: true, schema: { type: string }, example: leadership-impact-2026 }
     Reference: { name: reference, in: path, required: true, schema: { type: string }, example: CMD-0012 }
@@ -885,8 +1007,8 @@ components:
     OrderStatusFilter:
       name: status
       in: query
-      description: "`PENDING` = alias « En attente » (regroupe `PENDING_PAYMENT` et `PAYMENT_IN_PROGRESS`)"
-      schema: { type: string, enum: [PENDING, PENDING_PAYMENT, PAYMENT_IN_PROGRESS, PAID, FAILED, EXPIRED, CANCELLED, REFUNDED, REFUND_REQUIRED] }
+      description: "`PENDING` = alias « En attente » (regroupe `PENDING_PAYMENT` et `PAYMENT_IN_PROGRESS`). `AWAITING_VERIFICATION` = dépôt Mobile Money déclaré, à vérifier par l'équipe."
+      schema: { type: string, enum: [PENDING, PENDING_PAYMENT, PAYMENT_IN_PROGRESS, AWAITING_VERIFICATION, PAID, FAILED, EXPIRED, CANCELLED, REFUNDED, REFUND_REQUIRED] }
     OrderSearch: { name: q, in: query, description: "Référence de commande, référence FedaPay ou nom de l'acheteur", schema: { type: string, maxLength: 100 } }
     ParticipantSearch: { name: q, in: query, description: "Nom, prénom, e-mail, téléphone, référence du billet ou de la commande (chaque mot doit correspondre)", schema: { type: string, maxLength: 100 } }
     ParticipantCategory: { name: categoryId, in: query, schema: { type: string, format: uuid } }
@@ -1180,14 +1302,15 @@ components:
     OrderChannel: { type: string, enum: [ONLINE, PHYSICAL] }
     OrderStatus:
       type: string
-      enum: [PENDING_PAYMENT, PAYMENT_IN_PROGRESS, PAID, FAILED, EXPIRED, CANCELLED, REFUNDED, REFUND_REQUIRED]
+      enum: [PENDING_PAYMENT, PAYMENT_IN_PROGRESS, AWAITING_VERIFICATION, PAID, FAILED, EXPIRED, CANCELLED, REFUNDED, REFUND_REQUIRED]
       description: |
+        `AWAITING_VERIFICATION` : paiement par dépôt Mobile Money — l'acheteur a envoyé sa preuve, l'équipe doit vérifier que l'argent est arrivé. Les places restent réservées sans limite de temps.
         `REFUND_REQUIRED` : argent reçu mais places impossibles à garantir (paiement tardif sans stock) → remboursement manuel par l'organisation.
     PaymentStatus:
       type: string
-      enum: [PENDING, PAID, FAILED, EXPIRED, REFUNDED, REFUND_REQUIRED]
-      description: "`REFUND_REQUIRED` : argent reçu à rembourser (doublon de paiement, montant différent de celui attendu, ou paiement tardif sans stock)."
-    PaymentMethod: { type: string, enum: [MOBILE_MONEY_MTN, MOBILE_MONEY_MOOV, MOBILE_MONEY_OTHER, CARD, CASH, MOBILE_MONEY_DIRECT, UNKNOWN] }
+      enum: [PENDING, AWAITING_VERIFICATION, PAID, FAILED, EXPIRED, REFUNDED, REFUND_REQUIRED]
+      description: "`AWAITING_VERIFICATION` : preuve de dépôt reçue, à vérifier par l'équipe. `REFUND_REQUIRED` : argent reçu à rembourser (doublon de paiement, montant différent de celui attendu, ou paiement tardif sans stock)."
+    PaymentMethod: { type: string, enum: [MOBILE_MONEY_MTN, MOBILE_MONEY_MOOV, MOBILE_MONEY_CELTIIS, MOBILE_MONEY_OTHER, CARD, CASH, MOBILE_MONEY_DIRECT, UNKNOWN] }
     TicketStatus: { type: string, enum: [VALID, USED, CANCELLED, REFUNDED] }
     RoleCode: { type: string, enum: [ADMIN, PRESIDENT, ORGANIZER, SELLER, GATE_AGENT] }
 
@@ -1558,6 +1681,102 @@ components:
         paymentReference: { type: string, nullable: true, maxLength: 100, description: Référence de la transaction Mobile Money si disponible }
         paymentReceivedConfirmed: { type: boolean, enum: [true], description: Le vendeur atteste avoir reçu l'argent }
         sendEmail: { type: boolean, default: true, description: "Envoyer le billet par e-mail à l'acheteur (nécessite `buyer.email`). Les fichiers sont générés dans tous les cas : le vendeur peut les télécharger via `/tickets/{id}/files/{kind}`." }
+    ManualPaymentRow:
+      type: object
+      required: [paymentId, orderId, orderReference, eventId, eventTitle, buyerName, buyerPhone, payerPhone, network, status, priceXof, feeXof, amountToSendXof, submittedAt, hasScreenshot, hasText, providerReference, smsAmountXof, lateSubmission, verifiedAt, failureReason]
+      properties:
+        paymentId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        orderReference: { type: string, example: CMD-0012 }
+        eventId: { type: string, format: uuid }
+        eventTitle: { type: string }
+        buyerName: { type: string }
+        buyerPhone: { type: string, nullable: true, description: "Pour rappeler l'acheteur en cas de doute" }
+        payerPhone: { type: string, nullable: true, description: "Numéro depuis lequel l'argent a été envoyé" }
+        network: { type: string, enum: [MTN, MOOV, CELTIIS], nullable: true }
+        status: { $ref: '#/components/schemas/PaymentStatus' }
+        priceXof: { type: integer, description: "Prix des billets (base des recettes)" }
+        feeXof: { type: integer, nullable: true, description: "Frais de retrait inclus dans le montant à envoyer" }
+        amountToSendXof: { type: integer, nullable: true, description: "Montant que l'acheteur devait envoyer : à retrouver sur le compte" }
+        submittedAt: { type: string, format: date-time, nullable: true }
+        hasScreenshot: { type: boolean }
+        hasText: { type: boolean }
+        providerReference: { type: string, nullable: true, description: "Identifiant de transaction lu dans le SMS (indicatif)" }
+        smsAmountXof: { type: integer, nullable: true, description: "Montant lu dans le SMS (indicatif)" }
+        lateSubmission: { type: boolean, description: "Preuve arrivée après l'expiration : les places ne sont plus garanties" }
+        verifiedAt: { type: string, format: date-time, nullable: true }
+        failureReason: { type: string, nullable: true, description: "Motif du rejet" }
+    ManualPaymentPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data: { type: array, items: { $ref: '#/components/schemas/ManualPaymentRow' } }
+        meta:
+          allOf:
+            - { $ref: '#/components/schemas/PageMeta' }
+            - type: object
+              required: [statusCounts]
+              properties:
+                statusCounts: { type: object, additionalProperties: { type: integer }, description: "Une entrée par statut présent, plus `ALL`", example: { ALL: 12, AWAITING_VERIFICATION: 3, PAID: 8, FAILED: 1 } }
+    ManualPaymentDetail:
+      allOf:
+        - $ref: '#/components/schemas/ManualPaymentRow'
+        - type: object
+          required: [smsText, smsReference, screenshotUrl, screenshotMime, receivedAmountXof, orderStatus, buyerEmail, createdAt, items, tickets, warnings]
+          properties:
+            smsText: { type: string, nullable: true, description: "Texte du SMS collé par l'acheteur" }
+            smsReference: { type: string, nullable: true }
+            screenshotUrl: { type: string, format: uri, nullable: true, description: "Lien signé valable 10 minutes" }
+            screenshotMime: { type: string, nullable: true }
+            receivedAmountXof: { type: integer, nullable: true, description: "Montant réellement arrivé, saisi à la confirmation" }
+            orderStatus: { $ref: '#/components/schemas/OrderStatus' }
+            buyerEmail: { type: string, nullable: true }
+            createdAt: { type: string, format: date-time }
+            items:
+              type: array
+              items:
+                type: object
+                required: [category, quantity, unitPriceXof]
+                properties:
+                  category: { type: string }
+                  quantity: { type: integer }
+                  unitPriceXof: { type: integer }
+            tickets:
+              type: array
+              description: "Bénéficiaires des billets qui seront émis"
+              items:
+                type: object
+                required: [fullName, email, phone]
+                properties:
+                  fullName: { type: string }
+                  email: { type: string, nullable: true }
+                  phone: { type: string, nullable: true }
+            warnings: { type: array, items: { type: string, enum: [LATE_SUBMISSION, SMS_AMOUNT_DIFFERS, NO_PROOF] } }
+    ManualPaymentConfirmBody:
+      type: object
+      required: [receivedConfirmed]
+      properties:
+        receivedConfirmed: { type: boolean, enum: [true], description: "L'argent est bien arrivé sur le numéro de l'organisation" }
+        receivedAmountXof: { type: integer, minimum: 1, description: "Montant réellement arrivé (par défaut : le montant attendu)" }
+    ManualPaymentConfirmed:
+      type: object
+      required: [outcome, orderId, orderStatus]
+      properties:
+        outcome: { type: string, enum: [FULFILLED, ALREADY_PAID, REFUND_REQUIRED], description: "`FULFILLED` : billets émis. `ALREADY_PAID` : déjà confirmé. `REFUND_REQUIRED` : places indisponibles, rembourser l'acheteur." }
+        orderId: { type: string, format: uuid }
+        orderStatus: { $ref: '#/components/schemas/OrderStatus' }
+    ManualPaymentRejectBody:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 500, description: "Visible de l'acheteur" }
+        cancelOrder: { type: boolean, default: false, description: "true : annule la commande et libère les places" }
+    ManualPaymentRejected:
+      type: object
+      required: [orderId, orderStatus]
+      properties:
+        orderId: { type: string, format: uuid }
+        orderStatus: { type: string, enum: [CANCELLED, PENDING_PAYMENT, EXPIRED] }
     PublicOrderCreate:
       type: object
       required: [buyer, tickets, acceptedTerms]
@@ -1682,19 +1901,69 @@ components:
             imageWidth: { type: integer, nullable: true, example: 1200 }
             imageHeight: { type: integer, nullable: true, example: 630 }
             imageType: { type: string, nullable: true, example: image/jpeg }
+    MomoNetwork: { type: string, enum: [MTN, MOOV, CELTIIS] }
+    PaymentMode: { type: string, enum: [MANUAL, FEDAPAY], description: "`MANUAL` : dépôt Mobile Money vérifié par l'équipe. `FEDAPAY` : paiement en ligne." }
+    PaymentOption:
+      type: object
+      description: "Un réseau sur lequel l'acheteur peut déposer. L'organisation retire ensuite l'argent en payant les frais du réseau : l'acheteur les ajoute au prix."
+      required: [network, label, number, accountName, priceXof, feeXof, amountToSendXof]
+      properties:
+        network: { $ref: '#/components/schemas/MomoNetwork' }
+        label: { type: string, example: MTN MoMo }
+        number: { type: string, description: "Numéro de l'ORGANISATION où déposer", example: "+2290197000000" }
+        accountName: { type: string, description: "Nom du titulaire, à comparer avant de valider l'envoi", example: JCI Comé Excellence }
+        priceXof: { type: integer, description: Prix des billets }
+        feeXof: { type: integer, description: "Frais de retrait du réseau, ajoutés au prix" }
+        amountToSendXof: { type: integer, description: "Montant TOTAL à envoyer (prix + frais de retrait)" }
+    PaymentProofJson:
+      type: object
+      required: [network, payerPhone, smsText]
+      properties:
+        network: { $ref: '#/components/schemas/MomoNetwork' }
+        payerPhone: { type: string, example: "+22997000000" }
+        smsText: { type: string, maxLength: 2000 }
+    PaymentProofReceived:
+      type: object
+      required: [reference, status, message]
+      properties:
+        reference: { type: string, example: CMD-0012 }
+        status: { type: string, enum: [AWAITING_VERIFICATION] }
+        message: { type: string, description: Texte prêt à afficher }
     PublicOrderCreated:
       type: object
-      required: [reference, accessToken, amountXof, reservedUntil, checkoutUrl]
+      required: [reference, accessToken, amountXof, reservedUntil, checkoutUrl, paymentMode, paymentOptions]
       properties:
+        paymentMode: { $ref: '#/components/schemas/PaymentMode' }
+        paymentOptions: { type: array, items: { $ref: '#/components/schemas/PaymentOption' }, description: "Mode `MANUAL` : un élément par réseau disponible. Vide en mode `FEDAPAY`." }
         reference: { type: string, example: CMD-0012 }
         accessToken: { type: string, description: "Secret de suivi de la commande : à garder côté navigateur pour `GET /public/orders/{reference}`" }
         amountXof: { type: integer }
         reservedUntil: { type: string, format: date-time, nullable: true, description: Fin de la réservation des places }
-        checkoutUrl: { type: string, format: uri, nullable: true, description: "Page de paiement FedaPay : y rediriger l'acheteur" }
+        checkoutUrl: { type: string, format: uri, nullable: true, description: "Mode `FEDAPAY` : page de paiement où rediriger l'acheteur. `null` en mode `MANUAL`." }
     PublicOrderStatus:
       type: object
-      required: [reference, status, eventTitle, amountXof, reservedUntil, message, tickets]
+      required: [reference, status, eventTitle, amountXof, reservedUntil, paymentMode, manualPayment, message, tickets]
       properties:
+        paymentMode: { $ref: '#/components/schemas/PaymentMode' }
+        manualPayment:
+          type: object
+          nullable: true
+          description: "Mode `MANUAL` uniquement (sinon `null`)"
+          required: [options, proof, rejectionReason]
+          properties:
+            options: { type: array, items: { $ref: '#/components/schemas/PaymentOption' }, description: "Où et combien envoyer. Vide quand la commande n'attend plus de paiement." }
+            proof:
+              type: object
+              nullable: true
+              description: "Renseigné une fois la preuve envoyée"
+              required: [submittedAt, network, amountToSendXof, hasScreenshot, hasText]
+              properties:
+                submittedAt: { type: string, format: date-time }
+                network: { type: string, enum: [MTN, MOOV, CELTIIS], nullable: true }
+                amountToSendXof: { type: integer, nullable: true }
+                hasScreenshot: { type: boolean }
+                hasText: { type: boolean }
+            rejectionReason: { type: string, nullable: true, description: "Motif du dernier rejet, tant que l'acheteur peut renvoyer une preuve" }
         reference: { type: string }
         status: { $ref: '#/components/schemas/OrderStatus' }
         eventTitle: { type: string }

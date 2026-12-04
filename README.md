@@ -17,7 +17,7 @@ Ce dépôt contient **le backend**. Il est consommé par trois applications :
 ## Fonctionnalités
 
 - **Événements** : brouillon, publication, clôture, annulation ; affiches, catégories de billets, quotas, ouverture et fermeture de la billetterie (statut calculé) ; textes d'information avec repli sur un texte général JCI et FAQ.
-- **Vente en ligne** : réservation des places (15 min), commande sans compte, paiement mobile FedaPay, protection anti-robots (Cloudflare Turnstile), idempotence des requêtes.
+- **Vente en ligne** : réservation des places, commande sans compte, paiement par dépôt Mobile Money vérifié par l'équipe (ou FedaPay), protection anti-robots (Cloudflare Turnstile), idempotence des requêtes.
 - **Vente physique** : un vendeur enregistre une vente au guichet (espèces, Mobile Money) ; le billet est remis en main propre ou envoyé par e-mail.
 - **Billets** : PDF imprimable et image pour téléphone, générés sans navigateur (SVG → `resvg` + `pdfkit`, ~0,25 s par billet) ; QR code à jeton aléatoire ; e-mails Brevo avec suivi de livraison ; renvoi et rattrapage automatique.
 - **Contrôle d'accès** : scan d'un billet depuis l'application mobile, admission **unique même avec plusieurs téléphones en même temps**, rejeu sans double comptage, compteurs d'entrée en direct.
@@ -203,6 +203,7 @@ Un rôle peut être global ou limité à un événement. La matrice complète de
 | [`docs/GUIDE_FRONTEND.md`](docs/GUIDE_FRONTEND.md) | Équipes front et mobile | Parcours, droits, erreurs, correspondance écran par écran |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Équipes front et mobile | Évolutions de l'API, changements cassants signalés |
 | [`docs/DEPLOIEMENT.md`](docs/DEPLOIEMENT.md) | Exploitation | Mise en ligne pas à pas, exploitation, passage en production |
+| [`docs/PAIEMENTS_MANUELS.md`](docs/PAIEMENTS_MANUELS.md) | Développement, exploitation, équipe de vérification | Paiement par dépôt Mobile Money vérifié à la main (mode par défaut) |
 | [`docs/PAIEMENTS_FEDAPAY.md`](docs/PAIEMENTS_FEDAPAY.md) | Développement, exploitation | Configuration FedaPay, garanties, cas limites |
 | [`docs/BILLETS_ET_EMAILS.md`](docs/BILLETS_ET_EMAILS.md) | Développement, exploitation | Design des billets, Brevo, livraison |
 

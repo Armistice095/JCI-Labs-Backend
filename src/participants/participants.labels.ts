@@ -13,12 +13,12 @@ export function presenceOf(status: TicketStatus): Presence {
 export const PRESENCE_FR: Record<Presence, string> = { UPCOMING: 'À venir', PRESENT: 'Présent', CANCELLED: 'Annulé' };
 
 export const PAYMENT_STATUS_FR: Partial<Record<OrderStatus, string>> & Record<string, string> = {
-  PAID: 'Payée', PENDING_PAYMENT: 'En attente', PAYMENT_IN_PROGRESS: 'En attente', FAILED: 'Échouée', EXPIRED: 'Expirée',
+  PAID: 'Payée', PENDING_PAYMENT: 'En attente', PAYMENT_IN_PROGRESS: 'En attente', AWAITING_VERIFICATION: 'En vérification', FAILED: 'Échouée', EXPIRED: 'Expirée',
   CANCELLED: 'Annulée', REFUNDED: 'Remboursée', REFUND_REQUIRED: 'Remboursement à faire',
 };
 
 export const METHOD_FR: Record<PaymentMethod, string> = {
-  MOBILE_MONEY_MTN: 'Mobile Money (MTN)', MOBILE_MONEY_MOOV: 'Mobile Money (Moov)', MOBILE_MONEY_OTHER: 'Mobile Money',
+  MOBILE_MONEY_MTN: 'Mobile Money (MTN)', MOBILE_MONEY_MOOV: 'Mobile Money (Moov)', MOBILE_MONEY_CELTIIS: 'Mobile Money (Celtiis)', MOBILE_MONEY_OTHER: 'Mobile Money',
   CARD: 'Carte bancaire', CASH: 'Espèces', MOBILE_MONEY_DIRECT: 'Mobile Money direct', UNKNOWN: '—',
 };
 

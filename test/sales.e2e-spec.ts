@@ -110,7 +110,7 @@ d('Ventes (e2e)', () => {
     Object.assign(process.env, {
       DATABASE_URL: TEST_DB, DIRECT_URL: TEST_DB, SUPABASE_URL: 'http://localhost:54321', SUPABASE_SERVICE_ROLE_KEY: 'x'.repeat(30),
       PUBLIC_WEB_URL: 'http://localhost:5173', ADMIN_WEB_URL: 'http://localhost:5174',
-      FEDAPAY_SECRET_KEY: 'sk_sandbox_test_key', FEDAPAY_WEBHOOK_SECRET: WH_SECRET, FEDAPAY_API_BASE: `http://127.0.0.1:${port}`,
+      PAYMENT_MODE: 'fedapay', FEDAPAY_SECRET_KEY: 'sk_sandbox_test_key', FEDAPAY_WEBHOOK_SECRET: WH_SECRET, FEDAPAY_API_BASE: `http://127.0.0.1:${port}`,
       RATE_LIMIT_DISABLED: 'true', JOBS_POLL_SECONDS: '0.5', PROCESS_ROLE: 'all',
       BREVO_API_KEY: 'xkeysib-test-key', BREVO_SENDER_EMAIL: 'billets@jci-come.bj', BREVO_API_BASE: `http://127.0.0.1:${brevoPort}`, BREVO_WEBHOOK_TOKEN: BREVO_TOKEN,
       TICKET_QR_BASE_URL: 'https://jcicomee.com/billet',

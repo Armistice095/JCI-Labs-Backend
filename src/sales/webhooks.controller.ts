@@ -35,6 +35,8 @@ export class WebhooksController {
   @Post('fedapay')
   @HttpCode(200)
   async fedapay(@Req() req: RawRequest) {
+    // Paiement manuel actif : FedaPay n'est pas utilisé, cette route n'existe pas (et les clés FedaPay ne sont pas configurées).
+    if (this.env.PAYMENT_MODE !== 'fedapay') throw new AppException('NOT_FOUND', 'Route inactive.', 404);
     if (this.allowedIps.size && !this.allowedIps.has(req.ip)) {
       this.log.warn(`Webhook refusé : IP non autorisée (${req.ip})`);
       throw new AppException('UNAUTHORIZED', 'Origine non autorisée.', 401);

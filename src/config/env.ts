@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { normalizePhone } from '../common/phone';
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -18,11 +19,20 @@ const schema = z.object({
   DIRECT_URL: z.string().min(1),
   PROCESS_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
   JOBS_POLL_SECONDS: z.coerce.number().min(0.5).default(2),
-  // FedaPay
+  // Mode de paiement : « manual » = dépôt Mobile Money sur les numéros de l'organisation, vérifié à la main par l'équipe (défaut) ;
+  // « fedapay » = paiement en ligne via l'agrégateur FedaPay (code conservé, à réactiver quand le compte sera validé).
+  PAYMENT_MODE: z.enum(['manual', 'fedapay']).default('manual'),
+  // Numéros de l'ORGANISATION affichés à l'acheteur (un par réseau ; un réseau sans numéro n'est pas proposé).
+  MOMO_MTN_NUMBER: z.string().trim().max(30).optional().transform((v) => v || undefined),
+  MOMO_MOOV_NUMBER: z.string().trim().max(30).optional().transform((v) => v || undefined),
+  MOMO_CELTIIS_NUMBER: z.string().trim().max(30).optional().transform((v) => v || undefined),
+  MOMO_ACCOUNT_NAME: z.string().trim().max(80).default('JCI Comé Excellence'), // nom du titulaire, affiché pour que l'acheteur vérifie
+  PAYMENT_PROOFS_BUCKET: z.string().default('payment-proofs'), // bucket PRIVÉ : captures d'écran des preuves de paiement
+  // FedaPay (uniquement si PAYMENT_MODE=fedapay)
   FEDAPAY_ENV: z.enum(['sandbox', 'live']).default('sandbox'),
   FEDAPAY_API_BASE: z.string().url().optional().or(z.literal('').transform(() => undefined)), // pour les tests uniquement
-  FEDAPAY_SECRET_KEY: z.string().min(10),
-  FEDAPAY_WEBHOOK_SECRET: z.string().min(10),
+  FEDAPAY_SECRET_KEY: z.string().default(''),
+  FEDAPAY_WEBHOOK_SECRET: z.string().default(''),
   FEDAPAY_WEBHOOK_IPS: z.string().default(''),
   FEDAPAY_WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
   // Cloudflare Turnstile (anti-robots sur l'achat public)
@@ -51,9 +61,21 @@ const schema = z.object({
   if (e.NODE_ENV === 'production' && !e.TURNSTILE_SECRET_KEY) {
     ctx.addIssue({ code: 'custom', path: ['TURNSTILE_SECRET_KEY'], message: 'Obligatoire en production.' });
   }
-  const keyIsSandbox = /sandbox/i.test(e.FEDAPAY_SECRET_KEY);
-  if (e.FEDAPAY_ENV === 'live' && keyIsSandbox) ctx.addIssue({ code: 'custom', path: ['FEDAPAY_SECRET_KEY'], message: 'Clé sandbox avec FEDAPAY_ENV=live.' });
-  if (e.FEDAPAY_ENV === 'sandbox' && /live/i.test(e.FEDAPAY_SECRET_KEY) && !e.FEDAPAY_API_BASE) ctx.addIssue({ code: 'custom', path: ['FEDAPAY_SECRET_KEY'], message: 'Clé live avec FEDAPAY_ENV=sandbox.' });
+  if (e.PAYMENT_MODE === 'fedapay') {
+    for (const k of ['FEDAPAY_SECRET_KEY', 'FEDAPAY_WEBHOOK_SECRET'] as const) {
+      if (e[k].length < 10) ctx.addIssue({ code: 'custom', path: [k], message: 'Obligatoire (10 caractères minimum) avec PAYMENT_MODE=fedapay.' });
+    }
+    const keyIsSandbox = /sandbox/i.test(e.FEDAPAY_SECRET_KEY);
+    if (e.FEDAPAY_ENV === 'live' && keyIsSandbox) ctx.addIssue({ code: 'custom', path: ['FEDAPAY_SECRET_KEY'], message: 'Clé sandbox avec FEDAPAY_ENV=live.' });
+    if (e.FEDAPAY_ENV === 'sandbox' && /live/i.test(e.FEDAPAY_SECRET_KEY) && !e.FEDAPAY_API_BASE) ctx.addIssue({ code: 'custom', path: ['FEDAPAY_SECRET_KEY'], message: 'Clé live avec FEDAPAY_ENV=sandbox.' });
+  } else {
+    // Paiement manuel : au moins un numéro de dépôt, et chaque numéro doit être un numéro valide (sinon l'acheteur enverrait l'argent dans le vide).
+    const numbers = [['MOMO_MTN_NUMBER', e.MOMO_MTN_NUMBER], ['MOMO_MOOV_NUMBER', e.MOMO_MOOV_NUMBER], ['MOMO_CELTIIS_NUMBER', e.MOMO_CELTIIS_NUMBER]] as const;
+    if (!numbers.some(([, v]) => v) && e.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['MOMO_MTN_NUMBER'], message: 'Renseignez au moins un numéro de dépôt (MOMO_MTN_NUMBER, MOMO_MOOV_NUMBER ou MOMO_CELTIIS_NUMBER) avec PAYMENT_MODE=manual.' });
+    }
+    for (const [k, v] of numbers) if (v && !normalizePhone(v)) ctx.addIssue({ code: 'custom', path: [k], message: 'Numéro de téléphone invalide.' });
+  }
 });
 
 export type Env = z.infer<typeof schema>;

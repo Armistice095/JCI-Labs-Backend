@@ -5,12 +5,15 @@ import { CurrentUser, Public, RequirePermission } from '../auth/decorators';
 import { RateLimit } from '../common/rate-limit';
 import { ZodPipe } from '../common/zod.pipe';
 import { AdminOrdersService } from './admin-orders.service';
+import { ManualPaymentsService } from './manual-payments.service';
 import { OrdersService } from './orders.service';
 import { PhysicalSalesService } from './physical-sales.service';
+import { readProofRequest } from './proof-request';
 import { PublicEventsQuery, publicEventsQuery } from './public-events.schemas';
 import { PublicEventsService } from './public-events.service';
 import {
-  cancelTicketBody, idempotencyKey, orderListQuery, OrderListQuery, physicalSaleCreate, PhysicalSaleCreate,
+  cancelTicketBody, idempotencyKey, manualPaymentConfirm, ManualPaymentConfirm, manualPaymentListQuery, ManualPaymentListQuery,
+  manualPaymentReject, ManualPaymentReject, manualProofBody, orderListQuery, OrderListQuery, physicalSaleCreate, PhysicalSaleCreate,
   publicOrderCreate, PublicOrderCreate, tokenQuery,
 } from './sales.schemas';
 import { TicketsService } from './tickets.service';
@@ -52,11 +55,40 @@ export class AdminSalesController {
   }
 }
 
+// ───────────── Administration : paiements par dépôt Mobile Money à vérifier ─────────────
+
+@Controller()
+export class AdminManualPaymentsController {
+  constructor(private readonly manual: ManualPaymentsService) {}
+
+  /** File de vérification (par défaut : les paiements en attente, du plus ancien au plus récent). */
+  @Get('manual-payments') @RequirePermission('payment.verify')
+  list(@CurrentUser() u: AuthUser, @Query(new ZodPipe(manualPaymentListQuery)) q: ManualPaymentListQuery) { return this.manual.list(u, q); }
+
+  @Get('manual-payments/:paymentId') @RequirePermission('payment.verify')
+  detail(@CurrentUser() u: AuthUser, @Param('paymentId', uuid) id: string, @Res({ passthrough: true }) res: FastifyReply) {
+    res.header('Cache-Control', 'no-store'); // la réponse contient un lien signé vers la capture d'écran
+    return this.manual.detail(u, id);
+  }
+
+  /** L'argent est bien arrivé sur le numéro de l'organisation : émet les billets et les envoie par e-mail. */
+  @Post('manual-payments/:paymentId/confirm') @HttpCode(200) @RequirePermission('payment.verify')
+  confirm(@CurrentUser() u: AuthUser, @Param('paymentId', uuid) id: string, @Body(new ZodPipe(manualPaymentConfirm)) b: ManualPaymentConfirm, @Req() req: FastifyRequest) {
+    return this.manual.confirm(u, id, b, req.ip);
+  }
+
+  /** Dépôt introuvable ou insuffisant. */
+  @Post('manual-payments/:paymentId/reject') @HttpCode(200) @RequirePermission('payment.verify')
+  reject(@CurrentUser() u: AuthUser, @Param('paymentId', uuid) id: string, @Body(new ZodPipe(manualPaymentReject)) b: ManualPaymentReject, @Req() req: FastifyRequest) {
+    return this.manual.reject(u, id, b, req.ip);
+  }
+}
+
 // ───────────── Public (sans compte) ─────────────
 
 @Controller('public')
 export class PublicSalesController {
-  constructor(private readonly events: PublicEventsService, private readonly orders: OrdersService) {}
+  constructor(private readonly events: PublicEventsService, private readonly orders: OrdersService, private readonly manual: ManualPaymentsService) {}
 
   @Public() @RateLimit('pub-events', 120, 60) @Get('events')
   async list(@Query(new ZodPipe(publicEventsQuery)) q: PublicEventsQuery, @Res({ passthrough: true }) res: FastifyReply) {
@@ -96,6 +128,18 @@ export class PublicSalesController {
   retry(@Param('reference') ref: string, @Query(new ZodPipe(tokenQuery)) q: { token: string }, @Res({ passthrough: true }) res: FastifyReply) {
     res.header('Cache-Control', 'no-store');
     return this.orders.retryPayment(ref, q.token);
+  }
+
+  /**
+   * Paiement par dépôt Mobile Money : l'acheteur envoie la preuve de son dépôt.
+   * `multipart/form-data` : champs `network`, `payerPhone`, `smsText` (facultatif) + fichier image (capture d'écran, facultatif).
+   * `application/json` : mêmes champs sans fichier. Au moins la capture OU le texte du SMS est obligatoire.
+   */
+  @Public() @RateLimit('pub-order-proof', 10, 600) @Post('orders/:reference/payment-proof') @HttpCode(200)
+  async proof(@Param('reference') ref: string, @Query(new ZodPipe(tokenQuery)) q: { token: string }, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply) {
+    res.header('Cache-Control', 'no-store');
+    const { body, file } = await readProofRequest(req);
+    return this.manual.submitProof(ref, q.token, new ZodPipe(manualProofBody).transform(body), file);
   }
 
   @Public() @RateLimit('pub-ticket', 60, 60) @Get('tickets/:qrToken')

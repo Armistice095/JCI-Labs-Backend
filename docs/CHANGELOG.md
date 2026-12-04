@@ -2,6 +2,18 @@
 
 Format : le plus récent en premier. « Cassant » = nécessite une adaptation des interfaces.
 
+## 0.14.0 — paiement par dépôt Mobile Money, vérifié par l'équipe (remplace FedaPay par défaut)
+
+**Cassant pour la page de commande publique** (nouveau mode de paiement par défaut, `PAYMENT_MODE=manual`) :
+- `POST /public/events/{slug}/orders` renvoie maintenant `paymentMode` (`MANUAL` ou `FEDAPAY`) et `paymentOptions`. En mode `MANUAL`, `checkoutUrl` vaut `null` : **ne plus rediriger** ; afficher les numéros de l'organisation et `amountToSendXof` (prix + frais de retrait) pour chaque réseau.
+- Nouvelle route `POST /public/orders/{reference}/payment-proof?token=…` : capture d'écran (fichier `proof`) et/ou texte du SMS (`smsText`), `network`, `payerPhone`. Formulaire `multipart/form-data` ou JSON.
+- `GET /public/orders/{reference}` ajoute `paymentMode` et `manualPayment` (options, preuve envoyée, motif de rejet). Nouveau statut `AWAITING_VERIFICATION` : interroger plus lentement (30 s).
+
+**Administration** (permission `payment.verify`, administrateur et président local) :
+- `GET /manual-payments`, `GET /manual-payments/{id}`, `POST /manual-payments/{id}/confirm`, `POST /manual-payments/{id}/reject`.
+
+**Autres** : nouveaux statuts `AWAITING_VERIFICATION` (commande et paiement), mode `MOBILE_MONEY_CELTIIS`, route `/webhooks/fedapay` inactive en mode manuel (404). Détail : [PAIEMENTS_MANUELS.md](PAIEMENTS_MANUELS.md).
+
 ## 0.13.2 — aperçu des liens partagés (WhatsApp / Facebook) avec l'affiche
 
 **Sans rupture, mais à répercuter dans la page publique de l'événement :**

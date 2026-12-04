@@ -26,7 +26,7 @@ d('API (e2e)', () => {
     Object.assign(process.env, {
       DATABASE_URL: TEST_DB, SUPABASE_URL: 'http://localhost:54321', SUPABASE_SERVICE_ROLE_KEY: 'x'.repeat(30),
       PUBLIC_WEB_URL: 'http://localhost:5173', ADMIN_WEB_URL: 'http://localhost:5174',
-      DIRECT_URL: TEST_DB, FEDAPAY_SECRET_KEY: 'sk_sandbox_test_key', FEDAPAY_WEBHOOK_SECRET: 'wh_sandbox_test_secret',
+      DIRECT_URL: TEST_DB, PAYMENT_MODE: 'fedapay', FEDAPAY_SECRET_KEY: 'sk_sandbox_test_key', FEDAPAY_WEBHOOK_SECRET: 'wh_sandbox_test_secret',
       FEDAPAY_API_BASE: 'http://127.0.0.1:1', RATE_LIMIT_DISABLED: 'true', JOBS_POLL_SECONDS: '0.5',
     });
     const { Test } = await import('@nestjs/testing');

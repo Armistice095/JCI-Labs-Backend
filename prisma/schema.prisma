@@ -62,18 +62,21 @@ enum OrderStatus {
   CANCELLED
   REFUNDED
   REFUND_REQUIRED // argent reçu mais place impossible à garantir (paiement tardif sans stock) : remboursement manuel
+  AWAITING_VERIFICATION // dépôt Mobile Money déclaré par l'acheteur (preuve envoyée) : l'équipe doit vérifier. Places réservées sans limite de temps.
   @@map("order_status")
 }
 
 enum PaymentProvider {
   FEDAPAY
   PHYSICAL
+  MANUAL_MOMO // dépôt Mobile Money sur les numéros de l'organisation, vérifié à la main par l'équipe
   @@map("payment_provider")
 }
 
 enum PaymentMethod {
   MOBILE_MONEY_MTN
   MOBILE_MONEY_MOOV
+  MOBILE_MONEY_CELTIIS
   MOBILE_MONEY_OTHER
   CARD
   CASH
@@ -84,6 +87,7 @@ enum PaymentMethod {
 
 enum PaymentStatus {
   PENDING
+  AWAITING_VERIFICATION // paiement manuel : preuve reçue, en attente de vérification par l'équipe
   PAID
   FAILED
   EXPIRED
@@ -182,6 +186,7 @@ model Profile {
   eventsCreated   Event[]          @relation("EventCreator")
   ordersSold      Order[]          @relation("OrderSeller")
   paymentsHandled Payment[]        @relation("PaymentReceiver")
+  paymentsVerified Payment[]       @relation("PaymentVerifier")
   ticketsScanned  Ticket[]         @relation("TicketCheckedInBy")
   ticketsCanceled Ticket[]         @relation("TicketCancelledBy")
   scans           CheckinAttempt[]
@@ -456,11 +461,26 @@ model Payment {
   failureReason         String?         @map("failure_reason")
   receivedById          String?         @map("received_by_id") @db.Uuid // vendeur ayant encaissé
   confirmedAt           DateTime?       @map("confirmed_at") @db.Timestamptz(6)
+
+  // ── Paiement manuel (provider = MANUAL_MOMO) ──
+  // expectedAmountXof / confirmedAmountXof = prix des billets (base des recettes). Les frais de retrait sont à part.
+  feeXof                Int?            @map("fee_xof")               // frais de retrait ajoutés pour le réseau choisi
+  amountToSendXof       Int?            @map("amount_to_send_xof")    // prix + frais : ce que l'acheteur devait envoyer
+  receivedAmountXof     Int?            @map("received_amount_xof")   // montant réellement arrivé, saisi par l'équipe à la confirmation
+  payerPhone            String?         @map("payer_phone")           // numéro d'où l'argent a été envoyé (E.164)
+  proofText             String?         @map("proof_text")            // texte du SMS de confirmation collé par l'acheteur
+  proofPath             String?         @map("proof_path")            // capture d'écran (bucket privé)
+  proofMime             String?         @map("proof_mime")
+  proofSubmittedAt      DateTime?       @map("proof_submitted_at") @db.Timestamptz(6)
+  verifiedById          String?         @map("verified_by_id") @db.Uuid // membre de l'équipe qui a confirmé ou rejeté
+  verifiedAt            DateTime?       @map("verified_at") @db.Timestamptz(6)
+
   createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   order      Order          @relation(fields: [orderId], references: [id])
   receivedBy Profile?       @relation("PaymentReceiver", fields: [receivedById], references: [id])
+  verifiedBy Profile?       @relation("PaymentVerifier", fields: [verifiedById], references: [id])
   events     PaymentEvent[]
 
   @@index([orderId])
