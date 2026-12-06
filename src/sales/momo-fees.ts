@@ -5,7 +5,7 @@ import type { Env } from '../config/env';
  * Frais de RETRAIT Mobile Money, par réseau.
  *
  * Pourquoi : l'acheteur dépose sur le numéro de l'organisation, qui devra ensuite RETIRER cet argent en payant les frais du réseau.
- * Pour que l'organisation reçoive au moins le prix des billets, l'acheteur doit envoyer « prix + frais de retrait ».
+  * Pour que l'organisation puisse retirer le prix des billets en entier, l'acheteur envoie « prix + frais de retrait du prix ».
  *
  * Ces grilles sont publiées par les opérateurs et peuvent changer : les mettre à jour ICI uniquement.
  * Chaque ligne = [montant maximum de la tranche (inclus), frais]. La tranche commence juste après la précédente.
@@ -51,22 +51,13 @@ export function withdrawalFee(network: MomoNetwork, amountXof: number): number {
 }
 
 /**
- * Montant que l'acheteur doit ENVOYER pour que l'organisation garde au moins `priceXof` après son retrait.
- *
- * Les frais dépendent du montant retiré (donc du montant envoyé, pas du prix) : on cherche le plus petit x tel que
- * x − frais(x) ≥ prix. Comme les frais ne baissent jamais quand le montant monte, la suite x₀ = prix, xₙ₊₁ = prix + frais(xₙ)
- * est croissante et s'arrête sur ce point fixe en au plus (nombre de tranches) itérations.
+ * Montant que l'acheteur doit ENVOYER : le prix des billets + les frais de retrait de CE prix.
+ * Exemple MTN : prix 5 000 → frais 125 → envoyer 5 125 ; prix 10 000 → frais 225 → envoyer 10 225.
+ * Lève une RangeError si le prix dépasse le plafond de retrait du réseau (le réseau n'est alors pas proposé).
  */
 export function amountToSend(network: MomoNetwork, priceXof: number): { sendXof: number; feeXof: number } {
-  if (!Number.isInteger(priceXof) || priceXof < 1) throw new RangeError(`Prix invalide : ${priceXof}`);
-  let x = priceXof;
-  for (let i = 0; i <= FEE_GRIDS[network].length + 1; i++) {
-    const next = priceXof + withdrawalFee(network, x);
-    if (next === x) return { sendXof: x, feeXof: x - priceXof };
-    x = next;
-  }
-  /* istanbul ignore next : mathématiquement inatteignable, garde-fou */
-  throw new Error(`Calcul du montant à envoyer non convergent (${network}, ${priceXof})`);
+  const feeXof = withdrawalFee(network, priceXof); // valide aussi le prix (entier ≥ 1, sous le plafond)
+  return { sendXof: priceXof + feeXof, feeXof };
 }
 
 export interface PaymentOption {
